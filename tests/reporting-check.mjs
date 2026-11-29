@@ -1,0 +1,74 @@
+// Use only the isolated reporting-test.sqlite server on port 3200.
+import {chromium,expect} from '@playwright/test';
+import Decimal from 'decimal.js';
+const browser=await chromium.launch();
+const page=await browser.newPage({viewport:{width:1280,height:1000}});
+const base='http://127.0.0.1:3200';
+const initial=(await (await page.request.get(base+'/api/data')).json()).data;
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+let readRequests=0;page.on('request',r=>{if(r.url()===base+'/api/data'&&r.method()==='GET')readRequests++;});
+const dollars=value=>'$'+new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(value));
+try {
+ await page.goto(base);
+ const picker=page.getByLabel('Reporting currency',{exact:true});
+ await picker.selectOption('USD');await page.getByText('Reporting currency updated').waitFor();
+ await page.reload();await expect(picker).toHaveValue('USD');
+ await page.getByRole('button',{name:'Update balance',exact:true}).click();
+ const dialog=page.getByRole('dialog');const amount=dialog.getByLabel('Total balance');const preview=dialog.locator('.balance-conversion');
+ await expect(preview).not.toContainText('Checking latest daily rates');
+ const rates=(await (await page.request.get(base+'/api/data')).json()).data.rates;
+ const rate=rates.filter(r=>r.source==='ExchangeRate-API').sort((a,b)=>b.fetchedAt.localeCompare(a.fetchedAt))[0];
+ expect(rate.nextUpdateAt).toBeTruthy();
+ const expectedUSD=dollars(new Decimal('150000000').mul(rate.vnd).div(rate.usd).toFixed(2));
+ const before=readRequests;
+ await amount.pressSequentially('150000000');
+ await expect(preview).toContainText(expectedUSD+' USD');
+ await expect(preview).toContainText('1 VND =');
+ expect(readRequests).toBe(before);
+ await dialog.getByLabel('Account',{exact:true}).selectOption({label:'US Brokerage (USD)'});
+ await amount.fill('12.34');await expect(preview).toContainText('$12.34 USD');await expect(preview).toContainText('Same currency');
+ await dialog.getByLabel('Account',{exact:true}).selectOption({label:'Korea Bank (KRW)'});
+ await amount.fill('1400000');await expect(preview).toContainText(dollars(new Decimal('1400000').div(rate.usd).toFixed(2))+' USD');
+ await dialog.getByLabel('Account',{exact:true}).selectOption({label:'Vietnam Bank (VND)'});
+ await amount.fill('0');await expect(preview).toContainText('$0.00 USD');
+ await amount.fill('150000000');
+ await page.screenshot({path:'.runtime/reporting-preview.png'});
+ await dialog.getByRole('button',{name:'Save balance',exact:true}).click();await page.getByText('Balance saved permanently').waitFor();
+ await expect(page.locator('.net-value')).toHaveText(expectedUSD);
+ const saved=(await (await page.request.get(base+'/api/data')).json()).data;
+ expect(saved.entries.at(-1).amount).toBe('150000000');expect(saved.settings.reportingCurrency).toBe('USD');
+ await picker.selectOption('EUR');await page.getByText('Reporting currency updated').waitFor();
+ const expectedEUR=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(new Decimal('150000000').mul(rate.vnd).div(rate.quotes.EUR).toFixed(2)))+' EUR';
+ await expect(page.locator('.net-value')).toHaveText(expectedEUR);
+ await page.getByRole('button',{name:'Update balance',exact:true}).click();await amount.fill('150000000');await expect(preview).toContainText(expectedEUR);
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ await picker.selectOption('VND');await page.getByText('Reporting currency updated').waitFor();await expect(page.locator('.net-value')).toHaveText('150,000,000 ₫');
+ await picker.selectOption('KRW');await page.getByText('Reporting currency updated').waitFor();await expect(page.locator('.net-value')).toContainText('₩');
+ // Persist and restore the reporting preference together with the financial records.
+ await picker.selectOption('USD');await page.getByText('Reporting currency updated').waitFor();
+ const backup=await (await page.request.get(base+'/api/data?export=json')).json();
+ await page.request.post(base+'/api/data',{data:{action:'settings',reportingCurrency:'EUR'}});
+ const restored=await page.request.post(base+'/api/data',{data:{action:'import',confirm:'REPLACE',data:backup}});expect(restored.ok()).toBe(true);
+ await page.reload();await expect(picker).toHaveValue('USD');
+ await expect(page.getByRole('button',{name:'Toggle color theme'})).toHaveCount(0);await page.emulateMedia({colorScheme:'dark'});await expect(page.locator('html')).toHaveCSS('color-scheme','light');
+ await page.setViewportSize({width:390,height:844});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await page.getByRole('button',{name:'Update balance',exact:true}).click();await amount.fill('150000000');await expect(preview).toContainText(expectedUSD);
+ await page.screenshot({path:'.runtime/reporting-preview-mobile.png'});
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ // Simulated offline/stale responses only in the browser; never write fixtures to real data.
+ let simulated=structuredClone(backup);
+ simulated.rates=simulated.rates.map(r=>({...r,nextUpdateAt:'2026-01-01T00:00:00.000Z'}));
+ await page.route('**/api/data',route=>route.request().method()==='GET'?route.fulfill({json:{data:simulated,warning:'FX refresh failed. Cached rates, if available, remain in use.'}}):route.continue());
+ await page.reload();await page.getByRole('button',{name:'Update balance',exact:true}).click();await amount.fill('150000000');
+ await expect(preview).toContainText('Outdated');await expect(preview).toContainText('FX refresh failed');await expect(preview).toContainText(expectedUSD);
+ await dialog.getByRole('button',{name:'Close dialog'}).click();
+ simulated.rates=[];
+ await page.reload();await page.getByRole('button',{name:'Update balance',exact:true}).click();await amount.fill('150000000');await expect(preview).toContainText('Conversion to USD unavailable');
+ await dialog.getByLabel('Account',{exact:true}).selectOption({label:'US Brokerage (USD)'});await amount.fill('12.34');await expect(preview).toContainText('$12.34 USD');
+ expect(errors).toEqual([]);
+ console.log('PASS: reporting preference persists; USD/VND/KRW/EUR conversion previews, dashboard totals, native balance storage, no requests per keystroke, backup restore, mobile light, stale and missing FX.');
+} finally {
+ await page.unroute('**/api/data');
+ await page.request.post(base+'/api/data',{data:{action:'import',confirm:'REPLACE',data:initial}});
+ await browser.close();
+}

@@ -1,0 +1,53 @@
+// Run only against the isolated test server on port 3198.
+import { chromium, expect } from '@playwright/test';
+const browser = await chromium.launch();
+const page = await browser.newPage({viewport:{width:1280,height:1000}});
+const errors = [];
+page.on('pageerror', e => errors.push(e.message));
+const base = 'http://127.0.0.1:3198';
+const initial = await (await page.request.get(base+'/api/data')).json();
+try {
+  await page.goto(base);
+  await page.getByRole('button',{name:'Update balance',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  const amount=dialog.getByLabel('Total balance');
+  await expect(dialog.locator('#balance-currency')).toHaveText('VND');
+  await amount.pressSequentially('150000000');
+  await expect(amount).toHaveValue('150,000,000');
+  await amount.evaluate(el=>el.setSelectionRange(3,3));
+  await amount.press('ArrowRight');
+  await amount.press('Backspace');
+  await expect(amount).toHaveValue('15,000,000');
+  await dialog.getByLabel('Account',{exact:true}).selectOption({label:'US Brokerage (USD)'});
+  await expect(dialog.locator('#balance-currency')).toHaveText('USD');
+  await amount.fill('1234567.89');
+  await expect(amount).toHaveValue('1,234,567.89');
+  await expect(dialog.getByLabel('Notes (optional)',{exact:true})).toBeHidden();
+  await dialog.getByRole('button',{name:/Effective date/}).click();
+  await expect(dialog.getByRole('group',{name:'Choose effective date'})).toBeVisible();
+  await page.screenshot({path:'.runtime/balance-calendar.png'});
+  await dialog.getByRole('button',{name:'Yesterday',exact:true}).click();
+  const date=await dialog.locator('input[name="date"]').inputValue();
+  await dialog.getByRole('button',{name:'Add a note'}).click();
+  await dialog.getByLabel('Notes (optional)',{exact:true}).fill('Moved savings');
+  await dialog.getByRole('button',{name:'Save balance',exact:true}).click();
+  await page.getByText('Balance saved permanently').waitFor();
+  const saved=(await (await page.request.get(base+'/api/data')).json()).data.entries.at(-1);
+  expect(saved.amount).toBe('1234567.89');expect(saved.date).toBe(date);expect(saved.notes).toBe('Moved savings');
+  await page.getByRole('region',{name:/^Accounts/}).getByRole('button',{name:/US Brokerage/}).click();
+  await dialog.getByRole('button',{name:'Edit',exact:true}).first().click();
+  await expect(amount).toHaveValue('1,234,567.89');
+  await expect(dialog.getByLabel('Notes (optional)',{exact:true})).toHaveValue('Moved savings');
+  await dialog.getByRole('button',{name:'Close dialog'}).click();
+  await expect(page.getByRole('button',{name:'Toggle color theme'})).toHaveCount(0);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'Update balance',exact:true}).click();
+  await dialog.getByRole('button',{name:/Effective date/}).click();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:'.runtime/balance-mobile-light.png'});
+  expect(errors).toEqual([]);
+  console.log('PASS: live grouping, comma deletion, currency switching, cents, date selection, optional notes, persistence, editing, mobile light layout.');
+} finally {
+  await page.request.post(base+'/api/data',{data:{action:'import',confirm:'REPLACE',data:initial.data}});
+  await browser.close();
+}

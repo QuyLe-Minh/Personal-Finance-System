@@ -1,0 +1,51 @@
+# Default deny: ordinary git add includes only app source/configuration.
+*
+!*/
+!/.gitignore
+!/README.md
+!/TECHNICAL_REPORT.md
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/instrumentation.ts
+!/app/**/*.ts
+!/app/**/*.tsx
+!/app/**/*.css
+!/app/icon.png
+!/app/apple-icon.png
+!/app/favicon.ico
+!/lib/**/*.ts
+!/tests/**/*.test.ts
+!/tests/**/*.mjs
+!/tests/**/*.py
+!/scripts/**/*.sh
+!/scripts/**/*.mjs
+!/scripts/git-hooks/pre-commit
+
+# Override source patterns inside private/build folders too.
+/data/
+backups/
+exports/
+private/
+.runtime/
+.next/
+node_modules/
+coverage/
+playwright-report/
+test-results/
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.csv
+*.xlsx
+*.log
+*.tsbuildinfo
+.DS_Store
+
+# Deliberately allow new app asset/configuration types above when needed.
+# Never whitelist personal exports; keep backups outside this repository.
